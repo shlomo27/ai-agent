@@ -20,6 +20,57 @@ from datetime import datetime, timedelta
 
 import anthropic as _anthropic
 
+# ── Right-to-left text ──────────────────────────────────────────────────────
+# Pillow draws a string one character after another, left to right, and knows
+# nothing about writing direction. Hebrew handed to it straight comes out
+# reversed — a post whose image read "2026. לש םילכל יואר ךלש קסעה" went live
+# on a real Page before anyone saw it.
+#
+# Written out here rather than pulled from a library: python-bidi now ships a
+# compiled extension, and a drawing helper that fails to import would put us
+# back to reversed text with nothing said. This is the whole of what an image
+# caption needs — reverse the line, then put the Latin words and the numbers
+# back the right way round, and mirror the brackets.
+
+_MIRRORED = {"(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<"}
+
+
+def _is_rtl_char(ch: str) -> bool:
+    return "\u0590" <= ch <= "\u08ff"
+
+
+def _is_rtl(text: str) -> bool:
+    """True when the line contains Hebrew or Arabic letters."""
+    return any(_is_rtl_char(ch) for ch in str(text or ""))
+
+
+def _for_display(text: str) -> str:
+    """The characters in the order they should be drawn, left to right."""
+    text = str(text or "")
+    if not text or not _is_rtl(text):
+        return text
+
+    flipped = [_MIRRORED.get(ch, ch) for ch in reversed(text)]
+
+    # Reversing the line also reversed the Latin words and the numbers inside
+    # it, so every run that is not right-to-left goes back the way it was.
+    out, run = [], []
+
+    def flush():
+        if run:
+            out.extend(reversed(run))
+            run.clear()
+
+    for ch in flipped:
+        if _is_rtl_char(ch) or ch.isspace():
+            flush()
+            out.append(ch)
+        else:
+            run.append(ch)
+    flush()
+    return "".join(out)
+
+
 logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/tmp/ai-agent-uploads"))
@@ -111,12 +162,22 @@ def generate_post_image(
     shadow_offset = 2
     for i, line in enumerate(lines):
         y = y_start + i * (font_size_body + 10)
-        draw.text((padding + shadow_offset, y + shadow_offset), line, font=font_body, fill=(0, 0, 0, 120))
-        draw.text((padding, y), line, font=font_body, fill=(240, 240, 255))
+        shown = _for_display(line)
+        x = padding
+        if _is_rtl(line):
+            # Right-aligned, as Hebrew is read. Drawing it from the left edge
+            # leaves the ragged edge on the wrong side of the image.
+            try:
+                line_w = draw.textlength(shown, font=font_body)
+            except Exception:
+                line_w = font_size_body * len(shown) * 0.5
+            x = max(padding, w - padding - line_w)
+        draw.text((x + shadow_offset, y + shadow_offset), shown, font=font_body, fill=(0, 0, 0, 120))
+        draw.text((x, y), shown, font=font_body, fill=(240, 240, 255))
 
     # ── Brand tag at bottom ─────────────────────────────────────────────────
     brand = business_name or "ilmariai.com"
-    draw.text((padding, h - font_size_brand - 24), brand, font=font_brand, fill=(160, 130, 255))
+    draw.text((padding, h - font_size_brand - 24), _for_display(brand), font=font_brand, fill=(160, 130, 255))
 
     # ── Save and return URL ─────────────────────────────────────────────────
     filename = f"post_{uuid.uuid4().hex[:12]}.png"
