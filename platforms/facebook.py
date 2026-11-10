@@ -106,17 +106,33 @@ class FacebookPlatform(BasePlatform):
             )
         page_token, resolved_page_id = await self._resolve_page_token()
         post_target = target_id or resolved_page_id or self.page_id
-        url = f"{self.BASE_URL}/{post_target}/feed"
-        payload: Dict[str, Any] = {"message": text, "access_token": page_token}
+
         if media_urls:
-            payload["link"] = media_urls[0]
+            # A picture is published to /photos, not handed to /feed as a link.
+            # Passing the image URL as `link` made Facebook treat our own image
+            # as a shared web page: it rendered a link card and printed the
+            # host it was served from, so a post went out on a real Page
+            # showing an internal railway.app address instead of the image.
+            url = f"{self.BASE_URL}/{post_target}/photos"
+            payload: Dict[str, Any] = {
+                "url": media_urls[0],
+                "caption": text,
+                "access_token": page_token,
+            }
+        else:
+            url = f"{self.BASE_URL}/{post_target}/feed"
+            payload = {"message": text, "access_token": page_token}
+
         data = await self._request("POST", url, json=payload)
+        # /photos answers with the photo id and, separately, the id of the post
+        # it created. The post is the thing a person can open.
+        post_id = data.get("post_id") or data.get("id", "")
         return SocialPost(
             platform="facebook",
-            platform_post_id=data.get("id", ""),
+            platform_post_id=post_id,
             content=text,
             media_urls=media_urls or [],
-            post_url=f"https://facebook.com/{data.get('id', '')}",
+            post_url=f"https://facebook.com/{post_id}",
             posted_at=datetime.now(),
         )
 

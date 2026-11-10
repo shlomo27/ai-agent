@@ -20,6 +20,55 @@ from datetime import datetime, timedelta
 
 import anthropic as _anthropic
 
+# ── Right-to-left text ──────────────────────────────────────────────────────
+# Pillow draws a string one character after another, left to right, and knows
+# nothing about writing direction. Hebrew handed to it straight comes out
+# reversed — a post whose headline read "2026. לש םילכל יואר ךלש קסעה" went
+# live on a real Page before anyone saw it.
+#
+# Written out here rather than pulled from a library: python-bidi now ships a
+# compiled extension, and a drawing helper that fails to import would put us
+# back to reversed text with nothing said. This is the whole of what a
+# headline needs — reverse the line, put the Latin words and the numbers back
+# the right way round, and mirror the brackets.
+
+_MIRRORED = {"(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<"}
+
+
+def _is_rtl_char(ch: str) -> bool:
+    return "\u0590" <= ch <= "\u08ff"
+
+
+def _is_rtl(text: str) -> bool:
+    """True when the line contains Hebrew or Arabic letters."""
+    return any(_is_rtl_char(ch) for ch in str(text or ""))
+
+
+def _for_display(text: str) -> str:
+    """The characters in the order they should be drawn, left to right."""
+    text = str(text or "")
+    if not text or not _is_rtl(text):
+        return text
+
+    flipped = [_MIRRORED.get(ch, ch) for ch in reversed(text)]
+
+    out, run = [], []
+
+    def flush():
+        if run:
+            out.extend(reversed(run))
+            run.clear()
+
+    for ch in flipped:
+        if _is_rtl_char(ch) or ch.isspace():
+            flush()
+            out.append(ch)
+        else:
+            run.append(ch)
+    flush()
+    return "".join(out)
+
+
 logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/tmp/ai-agent-uploads"))
@@ -135,9 +184,20 @@ def generate_post_image(
     y_start = (h - total_h) // 2 - 30
 
     for i, line in enumerate(headline_lines):
+        # Reordered for drawing, and right-aligned when the line is Hebrew:
+        # left-aligned right-to-left text leaves the ragged edge on the wrong
+        # side of the image.
         y = y_start + i * line_h
-        draw.text((padding + 2, y + 2), line, font=font_headline, fill=(0, 0, 30))
-        draw.text((padding, y), line, font=font_headline, fill=(255, 255, 255))
+        shown = _for_display(line)
+        x = padding
+        if _is_rtl(line):
+            try:
+                line_w = draw.textlength(shown, font=font_headline)
+            except Exception:
+                line_w = font_size_headline * len(shown) * 0.6
+            x = max(padding, w - padding - line_w)
+        draw.text((x + 2, y + 2), shown, font=font_headline, fill=(0, 0, 30))
+        draw.text((x, y), shown, font=font_headline, fill=(255, 255, 255))
 
     # ── Divider line ────────────────────────────────────────────────────────
     div_y = y_start + total_h + 20
@@ -145,7 +205,7 @@ def generate_post_image(
 
     # ── Brand tag at bottom ─────────────────────────────────────────────────
     brand = (business_name or "ilmariai.com").upper()
-    draw.text((padding, h - font_size_brand - 28), brand, font=font_brand, fill=(160, 130, 255))
+    draw.text((padding, h - font_size_brand - 28), _for_display(brand), font=font_brand, fill=(160, 130, 255))
 
     # ── Save and return URL ─────────────────────────────────────────────────
     filename = f"post_{uuid.uuid4().hex[:12]}.png"
