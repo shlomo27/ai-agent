@@ -179,13 +179,26 @@ def generate_post_image(
     brand = business_name or "ilmariai.com"
     draw.text((padding, h - font_size_brand - 24), _for_display(brand), font=font_brand, fill=(160, 130, 255))
 
-    # ── Save and return URL ─────────────────────────────────────────────────
-    filename = f"post_{uuid.uuid4().hex[:12]}.png"
-    dest = UPLOAD_DIR / filename
-    img.save(dest, "PNG", optimize=True)
+    # ── Store and return URL ────────────────────────────────────────────────
+    # Cloudinary first: the networks fetch this URL after we hand it to them,
+    # sometimes much later for a scheduled post, and a local file is gone the
+    # next time the service deploys. See tools/media_store.
+    import io
+    from tools.media_store import upload as _store
 
+    stem = f"post_{uuid.uuid4().hex[:12]}"
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    data = buf.getvalue()
+
+    hosted = _store(data, stem, resource_type="image")
+    if hosted:
+        return hosted
+
+    dest = UPLOAD_DIR / f"{stem}.png"
+    dest.write_bytes(data)
     base = (base_url or os.getenv("PUBLIC_API_URL", "")).rstrip("/")
-    return f"{base}/uploads/{filename}" if base else None
+    return f"{base}/uploads/{stem}.png" if base else None
 
 
 

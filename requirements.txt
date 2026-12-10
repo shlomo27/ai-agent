@@ -13,4 +13,4 @@ python-multipart>=0.0.12
 pillow>=11.0.0
 anyio>=4.7.0
 aiofiles>=24.1.0
-
+cloudinary>=1.41.0

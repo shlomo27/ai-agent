@@ -99,7 +99,17 @@ async def upload_media(
         raise HTTPException(status_code=413, detail=f"File too large (max {MAX_UPLOAD_MB}MB)")
 
     ext = Path(file.filename or "file").suffix.lower() or ".bin"
-    filename = f"{uuid.uuid4().hex}{ext}"
+    stem = uuid.uuid4().hex
+    filename = f"{stem}{ext}"
+
+    # Durable storage first — a file on this container's disk is gone at the
+    # next deploy, and the networks fetch the URL long after we return it.
+    from tools.media_store import upload as _store
+    kind = "video" if (file.content_type or "").startswith("video/") else "image"
+    hosted = _store(data, stem, resource_type=kind)
+    if hosted:
+        return {"url": hosted, "filename": filename}
+
     dest = UPLOAD_DIR / filename
     dest.write_bytes(data)
 
