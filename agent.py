@@ -1161,7 +1161,36 @@ class AdvertisingAgent:
         if features.get("ai_content_quality") == "basic":
             plan_instruction = "\n\n## 📋 תוכנית המשתמש: Free\nכתוב פוסטים קצרים (2-3 שורות), טון פשוט. אל תציע A/B Testing, תזמון, תרגום, דוח שבועי או Smart Reply — אלו פיצ'רים בתשלום."
         else:
-            plan_instruction = ""
+            # A paying user used to be told nothing about their plan at all, so
+            # the model improvised an upsell block and guessed the most common
+            # case: it told a bundle_business customer "in your Free plan" and
+            # offered to sell them features they already pay for. Say what they
+            # have, by name, so there is nothing left to guess.
+            included = []
+            if features.get("scheduling"):
+                quota = features.get("scheduled_posts_per_month", 0)
+                included.append("תזמון פרסומים" + (" ללא הגבלה" if quota == -1 else f" (עד {quota} בחודש)"))
+            if features.get("ab_testing"):
+                included.append("A/B Testing")
+            if features.get("weekly_report"):
+                included.append("דוח שבועי")
+            if features.get("smart_reply"):
+                included.append("Smart Reply")
+            if features.get("competitor_analysis"):
+                included.append("ניתוח מתחרים")
+            langs = features.get("max_translation_languages", 0)
+            if langs:
+                included.append(f"תרגום ל-{langs} שפות")
+            included.append(f"חיבור עד {features.get('max_platforms', 2)} פלטפורמות")
+
+            plan_instruction = (
+                f"\n\n## 📋 תוכנית המשתמש: {self.plan}\n"
+                "זהו מנוי בתשלום. הפיצ'רים הבאים כבר כלולים אצלו: "
+                + ", ".join(included) + ".\n"
+                "אל תתאר אותו כמשתמש Free, אל תציע לו לשדרג כדי לקבל פיצ'ר שכבר יש לו, "
+                "ואל תוסיף בסוף תשובותיך טבלת השוואת מסלולים. אם הוא שואל על פיצ'ר שכלול — "
+                "פשוט הסבר איך משתמשים בו."
+            )
 
         # Dynamic connected-platforms context — built from actual platform tokens.
         # Platforms with a real token have demo_mode=False; demo_mode=True means
