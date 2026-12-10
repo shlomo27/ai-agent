@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 
+import logging as _logging
 import anthropic as _anthropic
 
 # ── Right-to-left text ──────────────────────────────────────────────────────
@@ -136,12 +137,40 @@ def generate_post_image(
     font_size_body   = max(28, w // 28)
     font_size_brand  = max(20, w // 48)
 
-    try:
-        font_body  = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  font_size_body)
-        font_brand = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", font_size_brand)
-    except Exception:
-        font_body  = ImageFont.load_default()
-        font_brand = font_body
+    # Look in more than one place, and say so when nothing is found. The
+    # fallback font has no Hebrew glyphs, so every Hebrew character becomes an
+    # empty box — and because the old `except: pass` said nothing, that reached
+    # a published Facebook post before anyone noticed.
+    _BOLD = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    )
+    _REGULAR = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    )
+
+    def _load(paths, size):
+        for path in paths:
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+        return None
+
+    font_body = _load(_BOLD, font_size_body)
+    font_brand = _load(_REGULAR, font_size_brand)
+    if font_body is None or font_brand is None:
+        _img_log = _logging.getLogger(__name__)
+        _img_log.error(
+            "[generate_post_image] no TrueType font found in %s — falling back to "
+            "the default bitmap font, which cannot draw Hebrew. Install "
+            "fonts-dejavu-core in the image.", ", ".join(_BOLD),
+        )
+        font_body = font_body or ImageFont.load_default()
+        font_brand = font_brand or font_body
 
     # ── Wrap and draw post text ─────────────────────────────────────────────
     max_chars = max(20, w // (font_size_body // 2))
