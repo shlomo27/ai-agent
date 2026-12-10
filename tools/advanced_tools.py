@@ -172,21 +172,45 @@ def generate_post_image(
         font_body = font_body or ImageFont.load_default()
         font_brand = font_brand or font_body
 
-    # ── Wrap and draw post text ─────────────────────────────────────────────
-    max_chars = max(20, w // (font_size_body // 2))
-    clean = content.replace("\n\n", "\n").strip()[:400]
-    lines = []
-    for raw_line in clean.split("\n"):
-        lines.extend(textwrap.wrap(raw_line, width=max_chars) or [""])
+    # ── Wrap and draw the headline ──────────────────────────────────────────
+    # Wrapping used to count characters: `width = w // (font_size // 2)`,
+    # which assumes every glyph is half the font size wide. Hebrew in DejaVu
+    # Bold is wider than that, so a line that "fit" by the count was wider
+    # than the image and ran off the edge — and because Hebrew is drawn
+    # right-aligned, what got cut was the beginning of every line. Measure the
+    # text instead. (This restores the approach of 99cd91f, which lived only
+    # on the branch Railway used to deploy from and was lost when it moved to
+    # main.)
+    padding = w // 12
+    max_text_w = w - 2 * padding
 
-    max_lines = (h - 200) // (font_size_body + 10)
-    lines = lines[:max_lines]
-    if len(lines) == max_lines and len(clean.split()) > max_lines:
-        lines[-1] = lines[-1][:max(0, len(lines[-1]) - 3)] + "..."
+    import re as _re
+    raw_lines = [l.strip() for l in content.split("\n") if l.strip()]
+    headline_raw = next((l for l in raw_lines if len(l) > 10), raw_lines[0] if raw_lines else "Ilmari AI")
+    # Emoji have no glyph in DejaVu and come out as empty boxes.
+    headline = _re.sub(r"[\U00010000-\U0010ffff]", "", headline_raw).strip(" *#-—→")[:110]
+
+    def _wrap_to_width(text, font, limit):
+        words, out, current = text.split(), [], ""
+        for word in words:
+            candidate = (current + " " + word).strip()
+            try:
+                width_px = font.getlength(_for_display(candidate))
+            except Exception:
+                width_px = len(candidate) * font_size_body * 0.6
+            if width_px <= limit or not current:
+                current = candidate
+            else:
+                out.append(current)
+                current = word
+        if current:
+            out.append(current)
+        return out
+
+    lines = _wrap_to_width(headline, font_body, max_text_w)[:3]
 
     text_block_h = len(lines) * (font_size_body + 10)
     y_start = (h - text_block_h) // 2 - 20
-    padding = w // 14
 
     shadow_offset = 2
     for i, line in enumerate(lines):
