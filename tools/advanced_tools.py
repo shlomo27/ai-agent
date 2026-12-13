@@ -187,8 +187,17 @@ def generate_post_image(
     import re as _re
     raw_lines = [l.strip() for l in content.split("\n") if l.strip()]
     headline_raw = next((l for l in raw_lines if len(l) > 10), raw_lines[0] if raw_lines else "Ilmari AI")
-    # Emoji have no glyph in DejaVu and come out as empty boxes.
-    headline = _re.sub(r"[\U00010000-\U0010ffff]", "", headline_raw).strip(" *#-—→")[:110]
+
+    # Keep only what DejaVu can actually draw, rather than listing emoji
+    # ranges to remove. The previous attempt stripped U+10000 and above, which
+    # misses ✨ (U+2728), ✅ (U+2705) and ⚡ (U+26A1) — all of them common in
+    # these posts, all of them drawn as an empty box. An allow-list cannot be
+    # outflanked that way: Hebrew, printable ASCII, and the few punctuation
+    # marks the copy actually uses.
+    headline = _re.sub(r"[^\u0590-\u05FF\u0020-\u007E\u2013\u2014\u2026\u05F3\u05F4]", "", headline_raw)
+    # Markdown emphasis reaches us as literal asterisks; they were printed.
+    headline = _re.sub(r"[*_`#]+", "", headline)
+    headline = _re.sub(r"\s{2,}", " ", headline).strip(" -—:")[:110]
 
     def _wrap_to_width(text, font, limit):
         words, out, current = text.split(), [], ""
