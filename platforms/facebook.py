@@ -38,6 +38,10 @@ class FacebookPlatform(BasePlatform):
     def _auth_params(self) -> Dict[str, str]:
         return {"access_token": self.access_token}
 
+    # Set once Facebook tells us the stored token is already a Page token,
+    # so the pointless lookup is not repeated for every post this process makes.
+    _page_token_is_direct: bool = False
+
     async def _resolve_page_token(self) -> tuple[str, str]:
         """Return (page_access_token, page_id) for posting.
 
@@ -47,7 +51,15 @@ class FacebookPlatform(BasePlatform):
         if self.demo_mode:
             return self.access_token, self.page_id
 
-        # Try to get page token from /me/accounts
+        # A Page access token has no /me/accounts edge — Facebook answers
+        # "(#100) Tried accessing nonexisting field (accounts)". That is the
+        # healthy case: the token we hold is already the one we need. The code
+        # asked anyway on every single post, then logged the refusal as a
+        # warning, so a correctly configured account produced an alarming line
+        # in the log each time it published. Remember the answer instead.
+        if self.__class__._page_token_is_direct:
+            return self.access_token, self.page_id
+
         try:
             url = f"{self.BASE_URL}/me/accounts"
             params = {"fields": "id,name,access_token", "access_token": self.access_token}
@@ -61,7 +73,14 @@ class FacebookPlatform(BasePlatform):
                 logger.info(f"Resolved page token for page {resolved_page_id} ({page.get('name', '')})")
                 return page_token, resolved_page_id
         except Exception as e:
-            logger.warning(f"Could not resolve page token via /me/accounts: {e}")
+            if "nonexisting field (accounts)" in str(e):
+                # Expected, and not a problem: we already hold a page token.
+                self.__class__._page_token_is_direct = True
+                logger.info(
+                    "Stored Facebook token is already a Page token — posting with it directly."
+                )
+            else:
+                logger.warning(f"Could not resolve page token via /me/accounts: {e}")
 
         # Fall back to current token + page_id
         return self.access_token, self.page_id
