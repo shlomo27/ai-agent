@@ -1,92 +1,61 @@
-"""
-Pydantic schemas for the REST API request and response models.
-"""
+"""What the site sends and what it gets back."""
 from __future__ import annotations
-from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=40_000)
+
+
+class State(BaseModel):
+    """Everything the site keeps about the customer that the assistant needs."""
+    profile: Optional[Dict[str, Any]] = None
+    business: Dict[str, Optional[str]] = Field(default_factory=dict)
+    history: List[HistoryMessage] = Field(default_factory=list, max_length=100)
+    jobs: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    scheduled_this_month: int = 0
+    actions: List[Dict[str, Any]] = Field(default_factory=list, max_length=200)
+    contacts: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
 
 
 class ChatRequest(BaseModel):
-    message: str
-    session_id: Optional[str] = None
-    plan: Optional[str] = "free"
-    marketing_plan: Optional[str] = None  # alias sent by APPIFY — takes precedence over plan
-    language: Optional[str] = "he"
-    social_tokens: Optional[Dict[str, str]] = None
-    social_page_ids: Optional[Dict[str, str]] = None
-    app_context: Optional[Dict[str, str]] = None  # {app_name, app_url, app_desc} from AIBuilder
+    message: str = Field(min_length=1, max_length=12_000)
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    marketing_plan: str = "free"
+    language: str = "he"
+    in_app: bool = False
+    social_tokens: Dict[str, str] = Field(default_factory=dict)
+    social_page_ids: Dict[str, Optional[str]] = Field(default_factory=dict)
+    # {app_name, app_url, app_desc}, when the customer comes from the builder.
+    app_context: Optional[Dict[str, Optional[str]]] = None
+    state: State = Field(default_factory=State)
 
 
 class ChatResponse(BaseModel):
     response: str
     session_id: str
-    onboarding_complete: Optional[bool] = None
-    business_name: Optional[str] = None
-    usage: Optional[Dict[str, Any]] = None
+    onboarding_complete: bool
+    business_name: str
+    usage: Dict[str, Any]
+    state: Dict[str, Any]
 
 
-class PlatformConnectRequest(BaseModel):
+class PublishRequest(BaseModel):
     platform: str
+    content: str = Field(default="", max_length=12_000)
+    media_urls: List[str] = Field(default_factory=list, max_length=4)
+    token: str = Field(min_length=1)
+    page_id: Optional[str] = ""
+    language: str = "he"
 
 
-class PlatformConnectResponse(BaseModel):
-    platform: str
-    connected: bool
-    account_info: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
-
-
-class CreatePostRequest(BaseModel):
-    platforms: List[str]
-    content: str
-    media_urls: Optional[List[str]] = None
-    hashtags: Optional[List[str]] = None
-    groups: Optional[List[str]] = None
-
-
-class CreatePostResponse(BaseModel):
-    results: Dict[str, Any]
-    total_platforms: int
-    successful: int
-
-
-class CampaignCreateRequest(BaseModel):
-    name: str
-    description: Optional[str] = ""
-    goals: List[str]
-    platforms: List[str]
-    target_audience: Optional[Dict[str, Any]] = None
-    budget_monthly: Optional[float] = None
-    business_description: Optional[str] = ""
-    website_url: Optional[str] = ""
-
-
-class AnalyticsRequest(BaseModel):
-    platform: Optional[str] = None
-    days: int = 30
-
-
-class RecommendationsRequest(BaseModel):
-    connected_platforms: List[str]
-    goals: List[str]
-    business_type: Optional[str] = "general"
-
-
-class QuestionnaireStartResponse(BaseModel):
-    session_id: str
-    first_question: str
-    question_number: int
-    total_questions: int
-
-
-class QuestionnaireAnswerRequest(BaseModel):
-    session_id: str
-    answer: str
-
-
-class QuestionnaireAnswerResponse(BaseModel):
-    next_question: Optional[str] = None
-    question_number: Optional[int] = None
-    total_questions: Optional[int] = None
-    completed: bool = False
-    campaign_id: Optional[str] = None
+class PublishResponse(BaseModel):
+    success: bool
+    post_id: str = ""
+    post_url: str = ""
+    error: str = ""
+    note: str = ""

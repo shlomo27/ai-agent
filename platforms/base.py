@@ -1,160 +1,178 @@
-"""
-Abstract base class for all social media platform integrations.
+"""What a connected network can do here: publish one post, and say how the
+account is doing.
+
+Each object holds one customer's own token and lives as long as one request.
+There is no shared account to fall back on and no pretend mode: a post is
+either on the network, or an error says why it is not.
 """
 from __future__ import annotations
-import logging
-from abc import ABC, abstractmethod
-from typing import List, Optional, Dict, Any
-import httpx
 
-from models.platform import (
-    PlatformAccount, SocialPost, DiscoveredUser, DiscoveredGroup, PlatformMetrics
-)
+import asyncio
+import ipaddress
+import logging
+import re
+import socket
+from dataclasses import dataclass
+from typing import Any, Dict, List, Tuple
+from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
-
-class PlatformError(Exception):
-    """Raised when a platform API call fails."""
-    def __init__(self, platform: str, message: str, status_code: int = 0):
-        self.platform = platform
-        self.status_code = status_code
-        super().__init__(f"[{platform}] {message}")
+TIMEOUT = 30.0
 
 
-class BasePlatform(ABC):
-    """
-    Abstract base class for social media platform integrations.
-    All platform implementations must inherit from this class.
-    """
+class NetworkError(Exception):
+    """A network refused, or could not be reached. The text is for the customer."""
 
-    platform_name: str = "base"
+    def __init__(self, en: str, he: str = "", status: int = 0):
+        super().__init__(en)
+        self.he = he or en
+        self.status = status
 
-    def __init__(self, access_token: str = "", demo_mode: bool = True):
-        self.access_token = access_token
-        # Auto-enable demo mode if no access token is provided
-        self.demo_mode = demo_mode or not bool(access_token)
-        self._client: Optional[httpx.AsyncClient] = None
-        self.logger = logging.getLogger(f"platform.{self.platform_name}")
+    def text(self, language: str) -> str:
+        return self.he if language == "he" else str(self)
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
-                timeout=30.0,
-                headers=self._get_default_headers(),
-            )
-        return self._client
 
-    def _get_default_headers(self) -> Dict[str, str]:
-        return {
-            "Content-Type": "application/json",
-            "User-Agent": "AIAdvertisingAgent/1.0",
-        }
+@dataclass
+class Published:
+    post_id: str = ""
+    url: str = ""
 
-    async def _request(
-        self,
-        method: str,
-        url: str,
-        **kwargs,
-    ) -> Dict[str, Any]:
-        """Make an HTTP request to the platform API with error handling."""
-        if self.demo_mode:
-            return self._demo_response(method, url, **kwargs)
 
-        client = await self._get_client()
+class Network:
+    name = ""
+    label = ""
+    can_publish = True
+
+    def __init__(self, token: str, page_id: str = ""):
+        self.token = token
+        self.page_id = page_id or ""
+
+    async def publish(self, text: str, media_urls: List[str]) -> Published:
+        raise NotImplementedError
+
+    async def stats(self) -> Dict[str, Any]:
+        return {}
+
+    def _auth(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def _client(self, timeout: float = TIMEOUT) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=timeout)
+
+    async def _send(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
         try:
-            response = await client.request(method, url, **kwargs)
-            response.raise_for_status()
-            return response.json()
-        except httpx.HTTPStatusError as e:
-            raise PlatformError(
-                self.platform_name,
-                f"HTTP {e.response.status_code}: {e.response.text}",
-                e.response.status_code,
+            return await client.request(method, url, **kwargs)
+        except httpx.TimeoutException:
+            if method != "GET":
+                # It may have arrived all the same. Trying again on a guess is
+                # how a post goes out twice.
+                raise NetworkError(
+                    f"{self.label} did not answer in time - look at the account before trying again",
+                    f"{self.label} לא ענה בזמן. כדאי לבדוק בחשבון אם הפוסט עלה לפני שמנסים שוב",
+                )
+            raise NetworkError(f"{self.label} did not answer in time", f"{self.label} לא ענה בזמן")
+        except httpx.HTTPError as exc:
+            # The class name only: the text of these can carry the address.
+            raise NetworkError(
+                f"{self.label} could not be reached ({type(exc).__name__})",
+                f"לא הצלחנו להגיע ל-{self.label}",
             )
-        except httpx.RequestError as e:
-            raise PlatformError(self.platform_name, f"Request failed: {str(e)}")
 
-    def _demo_response(self, method: str, url: str, **kwargs) -> Dict[str, Any]:
-        """Return a realistic demo response for testing without real API credentials."""
-        return {
-            "id": "demo_12345",
-            "success": True,
-            "data": {
-                "id": "demo_post_12345",
-                "message": "Demo mode - no real API call made",
-            },
-        }
+    def _refusal(self, answer: httpx.Response) -> NetworkError:
+        """The network's own words about what went wrong."""
+        message = ""
+        try:
+            body = answer.json()
+            error = body.get("error")
+            if isinstance(error, dict):
+                message = error.get("message") or ""
+            message = (
+                message or body.get("detail") or body.get("message")
+                or body.get("error_description") or body.get("title")
+                or (error if isinstance(error, str) else "")
+            )
+        except (ValueError, AttributeError):
+            message = answer.text[:200]
+        code = f"(HTTP {answer.status_code})"
+        if answer.status_code == 401:
+            return NetworkError(
+                f"{self.label}: the connection expired or was cancelled - connect it again {code}",
+                f"{self.label}: החיבור פג או בוטל. צריך לחבר מחדש {code}",
+                answer.status_code,
+            )
+        return NetworkError(
+            f"{self.label}: {message or 'request refused'} {code}",
+            f"{self.label} דחה את הבקשה: {message or 'ללא הסבר'} {code}",
+            answer.status_code,
+        )
 
-    @abstractmethod
-    async def connect(self) -> PlatformAccount:
-        """Connect to the platform and return account info."""
-        ...
 
-    @abstractmethod
-    async def get_account_info(self) -> PlatformAccount:
-        """Get current account information."""
-        ...
+# ── Media ───────────────────────────────────────────────────────────────────
 
-    @abstractmethod
-    async def post_content(
-        self,
-        text: str,
-        media_urls: List[str] = None,
-        target_id: str = None,
-        **kwargs,
-    ) -> SocialPost:
-        """Post content to the platform."""
-        ...
+_VIDEO = re.compile(r"\.(mp4|mov|m4v|webm)$", re.IGNORECASE)
 
-    @abstractmethod
-    async def find_relevant_users(
-        self,
-        keywords: List[str],
-        limit: int = 20,
-    ) -> List[DiscoveredUser]:
-        """Find users relevant to the given keywords."""
-        ...
 
-    @abstractmethod
-    async def find_relevant_groups(
-        self,
-        keywords: List[str],
-        limit: int = 10,
-    ) -> List[DiscoveredGroup]:
-        """Find groups/communities relevant to the given keywords."""
-        ...
+def is_video(url: str) -> bool:
+    path = urlsplit(url).path
+    return bool(_VIDEO.search(path)) or "/video/upload/" in path
 
-    @abstractmethod
-    async def follow_user(self, user_id: str) -> bool:
-        """Follow or connect with a user."""
-        ...
 
-    @abstractmethod
-    async def comment_on_post(self, post_id: str, comment: str) -> bool:
-        """Comment on a post."""
-        ...
+async def _public(url: str) -> None:
+    """Refuse anything but a public https address, so a link in a chat can
+    never be used to read something inside our own network."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise NetworkError("The file needs a full https:// address", "צריך כתובת https:// מלאה של הקובץ")
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(
+            parts.hostname, parts.port or 443, type=socket.SOCK_STREAM
+        )
+    except OSError:
+        raise NetworkError(
+            f"The address of the file was not found ({parts.hostname})",
+            f"הכתובת של הקובץ לא נמצאה ({parts.hostname})",
+        )
+    for entry in found:
+        if not ipaddress.ip_address(entry[4][0].split("%")[0]).is_global:
+            raise NetworkError("The file is not at a public address", "הקובץ לא נמצא בכתובת ציבורית")
 
-    @abstractmethod
-    async def like_post(self, post_id: str) -> bool:
-        """Like a post."""
-        ...
 
-    @abstractmethod
-    async def get_feed(self, limit: int = 20) -> List[SocialPost]:
-        """Get the latest posts from the feed."""
-        ...
-
-    @abstractmethod
-    async def get_metrics(self, days: int = 30) -> PlatformMetrics:
-        """Get platform performance metrics."""
-        ...
-
-    async def close(self):
-        """Close the HTTP client."""
-        if self._client and not self._client.is_closed:
-            await self._client.aclose()
-
-    def is_connected(self) -> bool:
-        """Check if platform credentials are available."""
-        return bool(self.access_token)
+async def download(url: str, kind: str, limit_mb: int) -> Tuple[bytes, str]:
+    """The bytes and type of a picture or a video. `kind` is image or video."""
+    limit = limit_mb * 1024 * 1024
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
+        for _ in range(4):
+            await _public(url)
+            try:
+                async with client.stream("GET", url) as answer:
+                    if answer.is_redirect:
+                        url = urljoin(url, answer.headers.get("location", ""))
+                        continue
+                    if answer.status_code != 200:
+                        raise NetworkError(
+                            f"The file could not be opened (HTTP {answer.status_code})",
+                            f"אי אפשר לפתוח את הקובץ (HTTP {answer.status_code})",
+                        )
+                    content_type = answer.headers.get("content-type", "").split(";")[0].strip().lower()
+                    if not content_type.startswith(f"{kind}/"):
+                        raise NetworkError(
+                            f"The file is not {'a video' if kind == 'video' else 'a picture'}",
+                            f"הקובץ הוא לא {'סרטון' if kind == 'video' else 'תמונה'}",
+                        )
+                    data = bytearray()
+                    async for chunk in answer.aiter_bytes():
+                        data += chunk
+                        if len(data) > limit:
+                            raise NetworkError(
+                                f"The file is larger than {limit_mb} MB",
+                                f"הקובץ גדול מ-{limit_mb} MB",
+                            )
+                    return bytes(data), content_type
+            except httpx.HTTPError as exc:
+                raise NetworkError(
+                    f"The file could not be opened ({type(exc).__name__})", "אי אפשר לפתוח את הקובץ"
+                )
+    raise NetworkError("The file could not be opened (too many redirects)", "אי אפשר לפתוח את הקובץ")
